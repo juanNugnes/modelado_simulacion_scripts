@@ -7,7 +7,7 @@ import streamlit as st
 import sympy as sp
 from numpy.polynomial.legendre import leggauss
 
-st.set_page_config(page_title="Métodos Numéricos: Raíces e Integración",
+st.set_page_config(page_title="Métodos numéricos: raíces e integración",
                    page_icon="🧮", layout="centered")
 
 # ==============================
@@ -135,6 +135,68 @@ def make_sympy_functions(expr: str):
 def numeric_derivative(f, x, h=1e-6):
     return (f(x + h) - f(x - h)) / (2.0 * h)
 
+
+# ===== Errores de truncamiento (Newton–Cotes) =====
+def trunc_error_trap_simple(expr_f, a, b, xi):
+    # E_T = -(b-a)^3/12 * f''(xi)
+    x = sp.symbols('x')
+    f2 = sp.diff(sp.sympify(normalize_expr(expr_f)), x, 2)
+    f2f = sp.lambdify(x, f2, 'numpy')
+    E = -((b - a)**3) / 12.0 * float(f2f(xi))
+    return E, f2, float(f2f(xi))
+
+def trunc_error_trap_comp(expr_f, a, b, n, xi):
+    # E_comp = -(b-a) h^2 / 12 * f''(xi),  h=(b-a)/n
+    x = sp.symbols('x')
+    f2 = sp.diff(sp.sympify(normalize_expr(expr_f)), x, 2)
+    f2f = sp.lambdify(x, f2, 'numpy')
+    h = (b - a) / float(n)
+    E = -((b - a) * h**2) / 12.0 * float(f2f(xi))
+    return E, f2, float(f2f(xi))
+
+def trunc_error_simp13_simple(expr_f, a, b, xi):
+    # E_S = -(b-a)^5 / 2880 * f^{(4)}(xi)
+    x = sp.symbols('x')
+    f4 = sp.diff(sp.sympify(normalize_expr(expr_f)), x, 4)
+    f4f = sp.lambdify(x, f4, 'numpy')
+    E = -((b - a)**5) / 2880.0 * float(f4f(xi))
+    return E, f4, float(f4f(xi))
+
+def trunc_error_simp13_comp(expr_f, a, b, n, xi):
+    # E_comp = -(b-a) h^4 / 180 * f^{(4)}(xi),  h=(b-a)/n, n par
+    x = sp.symbols('x')
+    f4 = sp.diff(sp.sympify(normalize_expr(expr_f)), x, 4)
+    f4f = sp.lambdify(x, f4, 'numpy')
+    h = (b - a) / float(n)
+    E = -((b - a) * h**4) / 180.0 * float(f4f(xi))
+    return E, f4, float(f4f(xi))
+# ===== Errores de truncamiento: Simpson 3/8 =====
+def trunc_error_simp38_simple(expr_f, a, b, xi):
+    """
+    Regla simple (3 subintervalos):  h = (b-a)/3
+    E = - (b-a) * h^4 / 80 * f^{(4)}(xi)
+      = - (b-a)^5 / 6480 * f^{(4)}(xi)
+    """
+    x = sp.symbols('x')
+    f4 = sp.diff(sp.sympify(normalize_expr(expr_f)), x, 4)
+    f4f = sp.lambdify(x, f4, 'numpy')
+    h = (b - a) / 3.0
+    E = - (b - a) * (h**4) / 80.0 * float(f4f(xi))
+    return E, f4, float(f4f(xi))
+
+def trunc_error_simp38_comp(expr_f, a, b, n, xi):
+    """
+    Regla compuesta (n múltiplo de 3):  h = (b-a)/n
+    E_comp = - (b-a) * h^4 / 80 * f^{(4)}(xi)
+    """
+    x = sp.symbols('x')
+    f4 = sp.diff(sp.sympify(normalize_expr(expr_f)), x, 4)
+    f4f = sp.lambdify(x, f4, 'numpy')
+    h = (b - a) / float(n)
+    E = - (b - a) * (h**4) / 80.0 * float(f4f(xi))
+    return E, f4, float(f4f(xi))
+
+
 # ==============================
 # Helpers UI
 # ==============================
@@ -179,6 +241,48 @@ def scalar_input_with_pi(label: str, key: str, default: str):
         st.button("π", key=f"btn_pi_{key}", help="Insertar 3.141592653589793",
                   on_click=insert_pi)
     return st.session_state[key]
+
+# ==============================
+# Métodos de integración de EDO (Euler, Heun, RK4)
+# ==============================
+def euler_step(f, x, y, h):
+    return y + h * f(x, y)
+
+def heun_step(f, x, y, h):
+    k1 = f(x, y)
+    k2 = f(x + h, y + h * k1)
+    return y + (h/2.0) * (k1 + k2)
+
+def rk4_step(f, x, y, h):
+    k1 = f(x, y)
+    k2 = f(x + h/2.0, y + h * k1/2.0)
+    k3 = f(x + h/2.0, y + h * k2/2.0)
+    k4 = f(x + h,     y + h * k3)
+    return y + (h/6.0)*(k1 + 2*k2 + 2*k3 + k4)
+
+_STEPS = {
+    "euler": euler_step,
+    "heun": heun_step,
+    "rk4": rk4_step,
+}
+
+def solve_ivp_fixed(f, x0, y0, xf, h, method="rk4", return_all=True):
+    step = _STEPS[method.lower()]
+    y = np.array(y0, dtype=float)
+    xs, ys = [float(x0)], [y.copy()]
+    x = float(x0)
+    while x < xf:
+        h_use = min(h, xf - x)
+        y = step(f, x, y, h_use)
+        x = x + h_use
+        if return_all:
+            xs.append(x)
+            ys.append(y.copy())
+    if return_all:
+        return np.array(xs), np.array(ys)
+    else:
+        return x, y
+
 
 # ==============================
 # Raíces (métodos)
@@ -402,6 +506,56 @@ def mc2d_promedio(fxy, ax, bx, ay, by, N, seed=None):
     }
 
 # ==============================
+# Interpolación de Lagrange (polinomio + error local/global)
+# ==============================
+
+def lagrange_basis_polys(xs: np.ndarray):
+    """
+    Devuelve la lista de polinomios de base de Lagrange L_i(x) en forma de coeficientes (numpy.poly1d).
+    Cada L_i(x) = ∏_{j≠i} (x - x_j)/(x_i - x_j).
+    """
+    n = len(xs) - 1
+    L_list = []
+    for i in range(n+1):
+        # Numerador: polinomio con raíces en {x_j: j != i}
+        roots = np.delete(xs, i)
+        num = np.poly(roots)  # coeficientes del polinomio ∏(x - roots[j])
+        denom = np.prod(xs[i] - roots, dtype=float)
+        L_i = np.poly1d(num / denom)
+        L_list.append(L_i)
+    return L_list  # lista de poly1d
+
+def lagrange_interpolant(xs: np.ndarray, ys: np.ndarray):
+    """
+    Devuelve:
+      - P(x) como función evaluable (vectorizada),
+      - polyP como numpy.poly1d (coeficientes),
+      - lista de L_i(x) (poly1d).
+    """
+    L_list = lagrange_basis_polys(xs)
+    polyP = np.poly1d([0.0])
+    for i, L_i in enumerate(L_list):
+        polyP = polyP + ys[i] * L_i
+
+    def P(x):
+        return np.polyval(polyP, x)
+    return P, polyP, L_list
+
+def omega_product(xs: np.ndarray, x):
+    """ω(x) = ∏(x - x_i). Soporta x escalar o array."""
+    x = np.asarray(x)
+    w = np.ones_like(x, dtype=float)
+    for xi in xs:
+        w = w * (x - xi)
+    return w
+
+def max_abs_on_interval(func, a: float, b: float, samples: int = 4001):
+    """Máximo aproximado de |func| en [a,b] por muestreo denso."""
+    grid = np.linspace(a, b, samples)
+    vals = np.nan_to_num(func(grid), nan=0.0, posinf=np.inf, neginf=-np.inf)
+    return float(np.max(np.abs(vals)))
+
+# ==============================
 # Gráficos
 # ==============================
 def plot_fx(f, xmin, xmax, steps=None, iters_key_x="x", title="f(x)"):
@@ -456,9 +610,9 @@ def plot_convergence(cum_values, true_ref=None, title="Convergencia de la estima
 # ==============================
 # UI
 # ==============================
-st.title("🧮 Métodos Numéricos: Raíces e Integración (+ Aitken + Monte Carlo 2D)")
+st.title("Métodos numéricos: raíces e integración")
 
-modo = st.selectbox("Elegí el tipo de problema", ["Raíces", "Integración"], key="sel_modo")
+modo = st.selectbox("Elegí el tipo de problema", ["Raíces", "Integración", "Interpolación (Lagrange)","Integrales simbólicas","EDO (Euler/RK4)"], key="sel_modo")
 
 with st.sidebar:
     st.header("Gráfico")
@@ -680,6 +834,8 @@ if modo == "Integración":
             show_conv = st.checkbox("Mostrar convergencia (1D)", value=True, key="show_conv_1d")
         if "Gauss-Legendre" in metodo_int:
             n_gl = st.number_input("Puntos Gauss-Legendre", value=8, min_value=2, step=1, key="n_gl")
+        
+        xi_err_txt = scalar_input_with_pi("ξ para error teórico (truncamiento)", "xi_err", "0.5")
 
         if st.button("▶️ Integrar", key="btn_run_int"):
             try:
@@ -690,21 +846,53 @@ if modo == "Integración":
 
                 if metodo_int == "Trapecio (simple)":
                     approx = trapecio_simple(f, a, b); sample_points = [a, b]
+                    if expr_f.strip():
+                        xi_err = eval_scalar(xi_err_txt)
+                        E, f2_expr, f2_xi = trunc_error_trap_simple(expr_f, a, b, xi_err)
+                        st.caption(f"Error de truncamiento (Trapecio simple):  E_T = -((b-a)^3/12) f''(ξ)")
+                        st.info(f"Con ξ={xi_err:.6g}:  f''(ξ)≈{f2_xi:.6g}  →  E_T≈{E:.6g}")
 
                 elif metodo_int == "Trapecio (compuesta)":
                     approx = trapecio_compuesto(f, a, b, int(n)); sample_points = np.linspace(a, b, int(n)+1)
-
+                    if expr_f.strip():
+                        xi_err = eval_scalar(xi_err_txt)
+                        E, f2_expr, f2_xi = trunc_error_trap_comp(expr_f, a, b, int(n), xi_err)
+                        st.caption(r"Error de truncamiento (Trapecio compuesta):  $E_{comp}= -\frac{(b-a)h^2}{12}\,f''(\xi)$,  $h=\frac{b-a}{n}$")
+                        st.info(f"Con n={int(n)}, ξ={xi_err:.6g}:  f''(ξ)≈{f2_xi:.6g}  →  E_comp≈{E:.6g}")
                 elif metodo_int == "Simpson 1/3 (simple)":
                     approx = simpson_13_simple(f, a, b); sample_points = [a, 0.5*(a+b), b]
+                    if expr_f.strip():
+                        xi_err = eval_scalar(xi_err_txt)
+                        E, f4_expr, f4_xi = trunc_error_simp13_comp(expr_f, a, b, int(n), xi_err)
+                        st.caption(r"Error de truncamiento (Simpson 1/3 compuesta):  $E_{comp}= -\frac{(b-a)h^4}{180}\,f^{(4)}(\xi)$,  $h=\frac{b-a}{n}$ (n par)")
+                        st.info(f"Con n={int(n)}, ξ={xi_err:.6g}:  f⁽⁴⁾(ξ)≈{f4_xi:.6g}  →  E_comp≈{E:.6g}")
 
                 elif metodo_int == "Simpson 1/3 (compuesta)":
                     approx = simpson_13_compuesto(f, a, b, int(n)); sample_points = np.linspace(a, b, int(n)+1)
+                    if expr_f.strip():
+                        xi_err = eval_scalar(xi_err_txt)
+                        E, f4_expr, f4_xi = trunc_error_simp13_comp(expr_f, a, b, int(n), xi_err)
+                        st.caption(r"Error de truncamiento (Simpson 1/3 compuesta):  $E_{comp}= -\frac{(b-a)h^4}{180}\,f^{(4)}(\xi)$,  $h=\frac{b-a}{n}$ (n par)")
+                        st.info(f"Con n={int(n)}, ξ={xi_err:.6g}:  f⁽⁴⁾(ξ)≈{f4_xi:.6g}  →  E_comp≈{E:.6g}")
+
 
                 elif metodo_int == "Simpson 3/8 (simple)":
                     approx = simpson_38_simple(f, a, b); h=(b-a)/3.0; sample_points=[a, a+h, a+2*h, b]
+                    if expr_f.strip():
+                        xi_err = eval_scalar(xi_err_txt)
+                        E, f4_expr, f4_xi = trunc_error_simp38_simple(expr_f, a, b, xi_err)
+                        st.caption(r"Error de truncamiento (Simpson 3/8 simple):  $E= -\frac{(b-a)h^4}{80}\,f^{(4)}(\xi)$,  $h=\frac{b-a}{3}$")
+                        st.info(f"Con ξ={xi_err:.6g}:  f⁽⁴⁾(ξ)≈{f4_xi:.6g}  →  E≈{E:.6g}")
+
 
                 elif metodo_int == "Simpson 3/8 (compuesta)":
                     approx = simpson_38_compuesto(f, a, b, int(n)); sample_points = np.linspace(a, b, int(n)+1)
+                    if expr_f.strip():
+                        xi_err = eval_scalar(xi_err_txt)
+                        E, f4_expr, f4_xi = trunc_error_simp38_comp(expr_f, a, b, int(n), xi_err)
+                        st.caption(r"Error de truncamiento (Simpson 3/8 compuesta):  $E_{comp}= -\frac{(b-a)h^4}{80}\,f^{(4)}(\xi)$,  $h=\frac{b-a}{n}$  (n múltiplo de 3)")
+                        st.info(f"Con n={int(n)}, ξ={xi_err:.6g}:  f⁽⁴⁾(ξ)≈{f4_xi:.6g}  →  E_comp≈{E:.6g}")
+
 
                 elif metodo_int == "Rectángulo medio (compuesta)":
                     approx = rectangulo_medio_compuesto(f, a, b, int(n)); h=(b-a)/int(n); sample_points=np.linspace(a+h/2.0, b-h/2.0, int(n))
@@ -772,7 +960,254 @@ if modo == "Integración":
             except Exception as e:
                 st.error(f"Error: {e}")
 
-st.caption("Teclado en Raíces e Integración. El botón π inserta 3.141592653589793. "
-           "En Monte Carlo reporto media, varianza, desviación y error estándar del **estimador** de la integral. "
-           "El IC es editable (por ejemplo 99.7).")
+if modo == "EDO (Euler/RK4)":
+    st.markdown("**Resolución de EDOs con métodos de paso fijo (Euler, Heun, RK4)**")
+
+    expr_f = text_input_state("expr_f_edo", "f(x,y) =", "y")  # EDO: dy/dx = f(x,y)
+    render_keyboard("expr_f_edo", "⌨️ Teclado para f(x,y)")
+
+    x0_txt = scalar_input_with_pi("x₀ (condición inicial)", "x0_edo", "0")
+    y0_txt = scalar_input_with_pi("y₀ (condición inicial)", "y0_edo", "1")
+    xf_txt = scalar_input_with_pi("x final", "xf_edo", "2")
+    h = st.number_input("Paso h", value=0.1, step=0.1, format="%.3f", key="h_edo")
+    metodo = st.selectbox("Método", ["euler", "heun", "rk4"], key="metodo_edo")
+
+    if st.button("▶️ Resolver EDO", key="btn_run_edo"):
+        try:
+            f_expr = expr_f
+            f = make_function_2d(f_expr)   # depende de x e y
+            x0, y0, xf = eval_scalar(x0_txt), eval_scalar(y0_txt), eval_scalar(xf_txt)
+
+            xs, ys = solve_ivp_fixed(f, x0, y0, xf, h, method=metodo)
+
+            # Mostrar tabla
+            df = pd.DataFrame({"x": xs, "y": ys})
+            st.dataframe(df, use_container_width=True)
+
+            # Graficar solución
+            fig, ax = plt.subplots(figsize=(7, 4.2))
+            ax.plot(xs, ys, marker="o", label=f"Solución {metodo}")
+            ax.set_xlabel("x"); ax.set_ylabel("y")
+            ax.grid(True, linestyle="--", linewidth=0.5); ax.legend()
+            st.pyplot(fig)
+
+        except Exception as e:
+            st.error(f"Error: {e}")
+
+
+if modo == "Integrales simbólicas":
+    expr_txt = text_input_state("expr_integral", "Expresión f(x,y) =", "2**(x-y)")
+    render_keyboard("expr_integral", "⌨️ Teclado para f(x,y)")
+    var = st.selectbox("Variable a integrar", ["x", "y"])
+    a_txt = scalar_input_with_pi("a (límite inferior, vacío si indefinida)", "a_int_sym", "")
+    b_txt = scalar_input_with_pi("b (límite superior, vacío si indefinida)", "b_int_sym", "")
+
+    if st.button("▶️ Integrar simbólicamente"):
+        try:
+            x, y = sp.symbols('x y')
+            f_expr = sp.sympify(normalize_expr(expr_txt))
+            a = eval_scalar(a_txt) if a_txt.strip() else None
+            b = eval_scalar(b_txt) if b_txt.strip() else None
+
+            if a is not None and b is not None:
+                res = sp.integrate(f_expr, (sp.symbols(var), a, b))
+            else:
+                res = sp.integrate(f_expr, sp.symbols(var))
+
+            st.latex(f"\\int {sp.latex(f_expr)} \\, d{var} = {sp.latex(res)}")
+            st.info(f"Valor numérico: {float(res):.10f}" if res.is_number else "Resultado simbólico")
+        except Exception as e:
+            st.error(f"Error: {e}")
+
+if modo == "Interpolación (Lagrange)":
+    st.markdown("**Polinomio interpolante de Lagrange + error local y cota global**")
+
+    # Expresión de f(x) (opcional, para errores exactos y derivadas)
+    expr_f = text_input_state("expr_f_interp", "f(x) (opcional, p.ej. log(x+1)) =", "log(x+1)")
+    render_keyboard("expr_f_interp", "⌨️ Teclado para f(x)")
+
+    # Nodos y punto de evaluación
+    nodos_txt = st.text_input("Nodos x_i (separados por coma)", value="0, 1, 2", key="nodes_lagrange")
+    valores_txt = st.text_input("Valores f(x_i) (vacío para usar f(x))", value="", key="vals_lagrange")
+    xi_txt = scalar_input_with_pi("Punto ξ para error local (expresión)", "xi_lagrange", "0.45")
+
+    # Intervalo para cota global (por defecto: min/max de nodos)
+    a_txt = st.text_input("a (límite inferior para cota global)", value="", key="a_lagrange")
+    b_txt = st.text_input("b (límite superior para cota global)", value="", key="b_lagrange")
+    m_samples = st.number_input("Muestras para máximos (denso)", value=4001, min_value=401, step=200, key="samples_lagrange")
+    xstar_txt = scalar_input_with_pi("x* para derivada (expresión)", "xstar_cdiff", "1.5")
+    h_txt = st.text_input("h (opcional; si se deja vacío y el mallado es uniforme se usa Δ/2)",
+                        value="", key="h_cdiff")
+    
+    if st.button("▶️ Construir P(x) y calcular errores", key="btn_run_lagrange"):
+        try:
+            # Parseo nodos
+            xs = np.array([eval_scalar(s) for s in nodos_txt.split(",")], dtype=float)
+            if xs.size < 2:
+                raise ValueError("Se requieren al menos 2 nodos.")
+            # Sort estable (recomendado)
+            xs = np.sort(xs)
+
+            # f(x) si está definida
+            f = None
+            if expr_f.strip():
+                f = make_function(expr_f)
+
+            # Valores en nodos
+            if valores_txt.strip():
+                ys = np.array([eval_scalar(s) for s in valores_txt.split(",")], dtype=float)
+                if len(ys) != len(xs):
+                    raise ValueError("La cantidad de f(x_i) debe coincidir con la cantidad de nodos.")
+            else:
+                if f is None:
+                    raise ValueError("Sin f(x) ni valores f(x_i). Proveé alguno de los dos.")
+                ys = f(xs)
+
+
+
+            # Polinomio interpolante
+            P, polyP, L_list = lagrange_interpolant(xs, ys)
+
+            # Mostrar coeficientes de P(x)
+            st.subheader("Polinomio interpolante")
+            coef = polyP.coeffs  # mayor → menor grado
+            deg = len(coef) - 1
+            st.latex(r"P_n(x)=\sum_{k=0}^{n} a_k x^{\,n-k}")
+            st.write(f"Grado n = {deg}")
+
+            df_coef = pd.DataFrame({
+                "potencia": [f"x^{deg-k}" for k in range(deg+1)],
+                "a_k": [float(c) for c in coef]
+            })
+            st.dataframe(df_coef, use_container_width=True, hide_index=True)
+
+            # Evaluación puntual y error local (si hay f)
+            xi = eval_scalar(xi_txt)
+            Px_xi = float(P(xi))
+            st.info(f"P(ξ) con ξ={xi:.6f}: **{Px_xi:.10f}**")
+
+            if f is not None:
+                fx_xi = float(f(xi))
+                err_local = fx_xi - Px_xi
+                st.success(f"Error local exacto:  f(ξ) - P(ξ) = **{err_local:.10f}**")
+
+            # Cotas (local y global) usando derivada de orden n+1 vía SymPy si hay expr
+            a = eval_scalar(a_txt) if a_txt.strip() else float(xs.min())
+            b = eval_scalar(b_txt) if b_txt.strip() else float(xs.max())
+            if a > b:
+                a, b = b, a
+
+            # ω(x) = ∏(x - x_i)
+            omega_xi = float(np.prod([xi - xi_i for xi_i in xs]))
+            # Para cota local necesitamos max|f^{(n+1)}| en [a,b]
+            local_bound = None
+            global_bound = None
+
+            if expr_f.strip():
+                # Derivada de orden n+1 con SymPy
+                x_sym = sp.symbols('x')
+                f_expr = sp.sympify(normalize_expr(expr_f))
+                n = len(xs) - 1
+                f_n1_expr = sp.diff(f_expr, x_sym, n+1)
+                f_n1 = sp.lambdify(x_sym, f_n1_expr, 'numpy')
+
+                # Máximo aproximado de |f^{(n+1)}| en [a,b]
+                def dfunc_abs(xx):
+                    return np.abs(np.nan_to_num(f_n1(xx)))
+                max_dn1 = max_abs_on_interval(dfunc_abs, a, b, samples=int(m_samples))
+
+                # Cota local en ξ
+                local_bound = (max_dn1 / math.factorial(n+1)) * abs(omega_xi)
+
+                # Cota global: max|ω(x)| en [a,b]
+                def omega_abs(xx):
+                    return np.abs(omega_product(xs, xx))
+                max_omega = max_abs_on_interval(omega_abs, a, b, samples=int(m_samples))
+                global_bound = (max_dn1 / math.factorial(n+1)) * max_omega
+
+                st.subheader("Cotas de error (teóricas por muestreo)")
+                st.write(f"Orden del resto: n+1 = {n+1}")
+                st.write(f"max |f^{n+1}(x)| en [{a:.6g}, {b:.6g}] ≈ {max_dn1:.6g}")
+                st.write(f"|ω(ξ)| = |∏(ξ - x_i)| ≈ {abs(omega_xi):.6g}")
+                st.info(f"Cota **local** en ξ:  ≤ {local_bound:.10f}")
+                st.info(f"Cota **global** en [{a:.6g}, {b:.6g}]:  ≤ {global_bound:.10f}")
+            else:
+                st.warning("Para calcular cotas (local/global) necesito f(x) como expresión para derivar (n+1).")
+            
+            # ===== Derivada por diferencias finitas centrales (punto b) =====
+            st.subheader("Derivada por diferencias finitas centrales (punto b)")
+            try:
+                xstar = eval_scalar(xstar_txt)
+
+                # intentamos detectar mallado uniforme
+                diffs = np.diff(xs)
+                uniform = np.allclose(diffs, diffs[0], rtol=1e-10, atol=1e-12)
+                h = None
+                if h_txt.strip():
+                    h = eval_scalar(h_txt)
+                elif uniform:
+                    # si x* es punto medio entre dos nodos, usar h = Δ/2
+                    Delta = float(diffs[0])
+                    mids = (xs[:-1] + xs[1:]) / 2.0
+                    idx = np.where(np.isclose(mids, xstar, rtol=1e-10, atol=1e-12))[0]
+                    if idx.size > 0:
+                        h = Delta / 2.0
+
+                if h is not None:
+                    # Caso general: evaluamos P en x*±h (si no hay f(x) tabulada en esos puntos)
+                    left, right = xstar - h, xstar + h
+
+                    # Si justo caen en nodos, usar los valores de la tabla; si no, usar P
+                    def val_at(xq):
+                        # ¿coincide con un nodo?
+                        j = np.where(np.isclose(xs, xq, rtol=1e-10, atol=1e-12))[0]
+                        if j.size > 0:
+                            return float(ys[j[0]])
+                        return float(P(xq))
+
+                    f_plus = val_at(right)
+                    f_minus = val_at(left)
+                    deriv_central = (f_plus - f_minus) / (2.0 * h)
+                    st.info(f"f'(x*) ≈ [f(x*+h) - f(x*-h)]/(2h) con x*={xstar:g}, h={h:g}  →  **{deriv_central:.10f}**")
+
+                    # Si tenés f(x), mostramos el valor “real” y el error
+                    if f is not None:
+                        # derivada real vía SymPy si está disponible
+                        x_sym = sp.symbols('x')
+                        f_expr = sp.sympify(normalize_expr(expr_f))
+                        f1_expr = sp.diff(f_expr, x_sym, 1)
+                        f1 = sp.lambdify(x_sym, f1_expr, 'numpy')
+                        real = float(f1(xstar))
+                        st.caption(f"Valor de referencia con f'(x): {real:.10f}  |  Error ≈ {abs(real-deriv_central):.3e}")
+                else:
+                    st.warning("No se pudo inferir h automáticamente. Ingresá un h (por ejemplo, si los nodos son 0,1,2 y x*=1.5, usá h=0.5).")
+
+            except Exception as e:
+                st.error(f"Error en derivada central: {e}")
+           
+
+
+            # Gráficos: f(x) vs P(x)
+            st.subheader("Gráfico f(x) y P(x)")
+            xmin_plot = min(a, xs.min())
+            xmax_plot = max(b, xs.max())
+            grid = np.linspace(xmin_plot, xmax_plot, 600)
+            fig, ax = plt.subplots(figsize=(7, 4.2))
+            if f is not None:
+                ax.plot(grid, f(grid), label="f(x)")
+            ax.plot(grid, P(grid), "--", label=f"P_{deg}(x)")
+            ax.scatter(xs, ys, s=40, label="Nodos (x_i, f(x_i))")
+            ax.axvline(xi, linewidth=1, linestyle=":", label=f"ξ={xi:.3g}")
+            ax.grid(True, linestyle="--", linewidth=0.5)
+            ax.legend()
+            st.pyplot(fig)
+
+            # Tabla de nodos
+            st.subheader("Nodos y valores usados")
+            st.dataframe(pd.DataFrame({"x_i": xs, "y_i": ys}), use_container_width=True, hide_index=True)
+
+        except Exception as e:
+            st.error(f"Error: {e}")
+
+st.caption("Autores: Diego Bari, Florencia Bird, Matias Gomila, Juan Manuel Nugnes, Nicolas Quatraro, Agustin Sturba")
 # Ejecutar:  streamlit run numerical_methods_streamlit.py
