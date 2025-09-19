@@ -337,30 +337,48 @@ def fixed_point(g, x0, tol=1e-6, max_iter=50):
         x = gx
     return {"converged": False, "message": "Punto fijo no convergió.", "steps": steps}
 
-def fixed_point_aitken(g, x0, tol=1e-6, max_iter=50):
-    steps, x_hist, x = [], [float(x0)], float(x0)
+def fixed_point_aitken(g, x0, tol=1e-6, max_iter=50, eps_denom=1e-14):
+    steps = []
+    x = float(x0)
     for i in range(1, int(max_iter) + 1):
+        # Paso de punto fijo
         x1 = g(x)
         if not np.isfinite(x1):
             return {"converged": False, "message": "g(x) no es finito.", "steps": steps}
+
+        # Segundo paso para Aitken
+        x2 = g(x1)
         xA = None
-        if i >= 2:
-            x_n = x_hist[-1]
-            x2 = g(x1)
-            if np.isfinite(x2):
-                denom = (x2 - 2.0*x1 + x_n)
-                if abs(denom) > 1e-15:
-                    xA = x_n - ((x1 - x_n)**2)/denom
-        steps.append({"Iteración": i, "x": x, "g(x)": x1, "x_nuevo": x1,
-                      "|Δ|": abs(x1-x), "x^Aitken": xA})
-        if abs(x1 - x) < tol:
-            return {"converged": True, "root": x1, "steps": steps,
-                    "message": f"Punto fijo (Aitken Δ²: cálculo) convergió en {i} iteraciones."}
-        if xA is not None and (abs(xA - x) < tol or abs(xA - x1) < tol):
-            return {"converged": True, "root": xA, "steps": steps,
-                    "message": f"Punto fijo (Aitken Δ²: cálculo) convergió por Aitken en {i} iteraciones."}
-        x_hist.append(x1); x = x1
+        if np.isfinite(x2):
+            denom = (x2 - 2.0 * x1 + x)
+            if abs(denom) > eps_denom:
+                xA = x - ((x1 - x) ** 2) / denom  # Aitken Δ²
+
+        # Elegimos siguiente x: acelerado si está disponible; si no, PF normal
+        next_x = xA if (xA is not None and np.isfinite(xA)) else x1
+        err = abs(next_x - x)
+
+        steps.append({
+            "Iteración": i,
+            "x": x,
+            "g(x)": x1,
+            "x_nuevo": next_x,   # lo que realmente usamos para la siguiente iteración
+            "|Δ|": err,          # error medido con el valor usado
+            "x^Aitken": xA       # sólo informativo; puede ser None
+        })
+
+        if err < tol:
+            accel = " (Aitken/Steffensen)" if (xA is not None and np.isfinite(xA)) else " (sin acelerar)"
+            return {
+                "converged": True,
+                "root": next_x,
+                "steps": steps,
+                "message": f"Punto fijo{accel} convergió en {i} iteraciones."
+            }
+
+        x = next_x  # ¡iteramos con el acelerado si se pudo!
     return {"converged": False, "message": "Punto fijo (Aitken) no convergió.", "steps": steps}
+
 
 def bisection(f, a, b, tol=1e-6, max_iter=50):
     fa, fb = f(a), f(b); steps = []
@@ -386,6 +404,54 @@ def bisection(f, a, b, tol=1e-6, max_iter=50):
 # ==============================
 def trapecio_simple(f, a, b):
     return (b-a)*0.5*(f(a)+f(b))
+
+def eval_with_limits_on_nodes(expr_f: str, f_num, xs, a, b):
+    x = sp.Symbol('x')
+    # admite 'ln', 'exp', 'sqrt', 'pi' como en tu UI
+    locals_map = {'ln': sp.log, 'exp': sp.exp, 'sqrt': sp.sqrt, 'pi': sp.pi}
+    f_sym = None
+    if expr_f.strip():
+        try:
+            f_sym = sp.sympify(expr_f, locals=locals_map)
+        except Exception:
+            f_sym = None
+
+    fxs, replaced = [], []
+    for xi in xs:
+        val = f_num(float(xi))
+        if np.isfinite(val):
+            fxs.append(float(val))
+            replaced.append(False)
+            continue
+
+        # Si dio NaN/Inf intentamos límite (dos lados) y, si falla, lado apropiado
+        lim_val = None
+        if f_sym is not None:
+            try:
+                L = sp.limit(f_sym, x, xi)  # límite bilateral
+                if L.is_finite:
+                    lim_val = float(L.evalf())
+                else:
+                    # extremo izquierdo/derecho si corresponde
+                    if np.isclose(xi, a):
+                        L = sp.limit(f_sym, x, xi, dir='+')
+                    elif np.isclose(xi, b):
+                        L = sp.limit(f_sym, x, xi, dir='-')
+                    if L.is_finite:
+                        lim_val = float(L.evalf())
+            except Exception:
+                lim_val = None
+
+        # último recurso: pequeña perturbación (evita romper el flujo)
+        if lim_val is None:
+            eps = 1e-10
+            probe = xi + (eps if np.isclose(xi, a) else (-eps if np.isclose(xi, b) else eps))
+            lim_val = float(f_num(float(probe)))
+
+        fxs.append(lim_val)
+        replaced.append(True)
+
+    return np.array(fxs, dtype=float), replaced
 
 def trapecio_compuesto(f, a, b, n):
     h=(b-a)/n; x=np.linspace(a,b,n+1); y=f(x)
@@ -853,12 +919,62 @@ if modo == "Integración":
                         st.info(f"Con ξ={xi_err:.6g}:  f''(ξ)≈{f2_xi:.6g}  →  E_T≈{E:.6g}")
 
                 elif metodo_int == "Trapecio (compuesta)":
-                    approx = trapecio_compuesto(f, a, b, int(n)); sample_points = np.linspace(a, b, int(n)+1)
+                    n_int = int(n)
+                    xs = np.linspace(a, b, n_int + 1)
+
+                    # valores de f en nodos, con L'Hôpital cuando haga falta
+                    fxs, replaced = eval_with_limits_on_nodes(expr_f, f, xs, a, b)
+
+                    # trapecio compuesto con esos valores (evita NaN)
+                    h = (b - a) / n_int
+                    approx = h * (0.5*(fxs[0] + fxs[-1]) + fxs[1:-1].sum())
+
+                    # áreas por subintervalo y acumulada (para la tabla)
+                    areas = 0.5 * h * (fxs[:-1] + fxs[1:])
+                    areas_cum = np.cumsum(areas)
+
+                    rows = []
+                    for i in range(n_int):
+                        rows.append({
+                            "i": i + 1,
+                            "x_i": xs[i],
+                            "x_{i+1}": xs[i+1],
+                            "f(x_i)": fxs[i],
+                            "f(x_{i+1})": fxs[i+1],
+                            "Área_i": areas[i],
+                            "Área acumulada": areas_cum[i],
+                            "L'Hôpital en x_i": "sí" if replaced[i] else "no",
+                        })
+                    df = pd.DataFrame(rows)
+
+                    st.success(f"Resultado aproximado de la integral: {approx:.12f}")
+                    st.dataframe(
+                        df.style.format({
+                            "x_i": "{:.6f}", "x_{i+1}": "{:.6f}",
+                            "f(x_i)": "{:.6f}", "f(x_{i+1})": "{:.6f}",
+                            "Área_i": "{:.9f}", "Área acumulada": "{:.9f}"
+                        }),
+                        use_container_width=True, hide_index=True
+                    )
+                    csv_buf = io.StringIO(); df.to_csv(csv_buf, index=False)
+                    st.download_button("⬇️ CSV (trapecios)", data=csv_buf.getvalue(),
+                                    file_name="trapecio_compuesto_detalle.csv", mime="text/csv")
+
+                    # Fórmulas (como ya tenías) + nota de extensión por continuidad
                     if expr_f.strip():
                         xi_err = eval_scalar(xi_err_txt)
-                        E, f2_expr, f2_xi = trunc_error_trap_comp(expr_f, a, b, int(n), xi_err)
-                        st.caption(r"Error de truncamiento (Trapecio compuesta):  $E_{comp}= -\frac{(b-a)h^2}{12}\,f''(\xi)$,  $h=\frac{b-a}{n}$")
-                        st.info(f"Con n={int(n)}, ξ={xi_err:.6g}:  f''(ξ)≈{f2_xi:.6g}  →  E_comp≈{E:.6g}")
+                        E, f2_expr, f2_xi = trunc_error_trap_comp(expr_f, a, b, n_int, xi_err)
+                        st.caption(r"**Nodos y paso:**  $h=\frac{b-a}{n}$,  $x_i=a+i\,h$  para  $i=0,\dots,n$.")
+                        st.caption(r"**Trapecio compuesta:**  $T_n=h\!\left[\frac{f(a)+f(b)}{2}+\sum_{i=1}^{n-1} f(x_i)\right]"
+                                r"\;=\;\sum_{i=0}^{n-1}\frac{h}{2}\,[\,f(x_i)+f(x_{i+1})\,]$.")
+                        st.caption(r"**Extensión por continuidad (L'Hôpital):** "
+                                r"si $f$ no es finita en un nodo $x_0$ pero $\lim_{x\to x_0} f(x)$ existe, "
+                                r"se usa ese límite. Ej.: $\lim_{x\to 0}\frac{\ln(1+x)}{x} = "
+                                r"\lim \frac{(1/(1+x))}{1}=1$.")
+                        st.caption(r"**Error de truncamiento:**  $E_{\mathrm{comp}}=I-T_n=-\frac{(b-a)}{12}\,h^2\,f''(\xi)$,  "
+                                r"con orden  $\mathcal{O}(h^2)$.")
+                        st.info(f"Con n={n_int}, ξ={xi_err:.6g}:  f''(ξ)≈{f2_xi:.6g}  →  E_comp≈{E:.6g}")
+
                 elif metodo_int == "Simpson 1/3 (simple)":
                     approx = simpson_13_simple(f, a, b); sample_points = [a, 0.5*(a+b), b]
                     if expr_f.strip():
@@ -868,12 +984,63 @@ if modo == "Integración":
                         st.info(f"Con n={int(n)}, ξ={xi_err:.6g}:  f⁽⁴⁾(ξ)≈{f4_xi:.6g}  →  E_comp≈{E:.6g}")
 
                 elif metodo_int == "Simpson 1/3 (compuesta)":
-                    approx = simpson_13_compuesto(f, a, b, int(n)); sample_points = np.linspace(a, b, int(n)+1)
-                    if expr_f.strip():
-                        xi_err = eval_scalar(xi_err_txt)
-                        E, f4_expr, f4_xi = trunc_error_simp13_comp(expr_f, a, b, int(n), xi_err)
-                        st.caption(r"Error de truncamiento (Simpson 1/3 compuesta):  $E_{comp}= -\frac{(b-a)h^4}{180}\,f^{(4)}(\xi)$,  $h=\frac{b-a}{n}$ (n par)")
-                        st.info(f"Con n={int(n)}, ξ={xi_err:.6g}:  f⁽⁴⁾(ξ)≈{f4_xi:.6g}  →  E_comp≈{E:.6g}")
+                    n_int = int(n)
+                    if n_int % 2 != 0:
+                        st.error("Simpson 1/3 compuesta requiere n par.")
+                    else:
+                        xs = np.linspace(a, b, n_int + 1)
+
+                        # f(x_i) con límite si hace falta
+                        fxs, replaced = eval_with_limits_on_nodes(expr_f, f, xs, a, b)
+
+                        h = (b - a) / n_int
+
+                        # fórmula compuesta: pesos 1,4,2,4,2,...,4,1
+                        weights = np.ones(n_int + 1)
+                        weights[1:-1:2] = 4
+                        weights[2:-1:2] = 2
+                        approx = (h / 3.0) * np.sum(weights * fxs)
+
+                        # áreas por "panel" (usa 3 puntos) y acumulada
+                        panels, areas, areas_cum = [], [], []
+                        acc = 0.0
+                        for i in range(0, n_int, 2):
+                            Ai = (h / 3.0) * (fxs[i] + 4*fxs[i+1] + fxs[i+2])
+                            acc += Ai
+                            areas.append(Ai); areas_cum.append(acc)
+                            panels.append({
+                                "panel": i//2 + 1,
+                                "x_0": xs[i],     "f(x_0)": fxs[i],
+                                "x_1": xs[i+1],   "f(x_1)": fxs[i+1],
+                                "x_2": xs[i+2],   "f(x_2)": fxs[i+2],
+                                "Área_panel": Ai, "Acumulada": acc,
+                                "L'Hôpital": "sí" if (replaced[i] or replaced[i+1] or replaced[i+2]) else "no"
+                            })
+                        df = pd.DataFrame(panels)
+
+                        st.success(f"Resultado aproximado de la integral: {approx:.12f}")
+                        st.dataframe(
+                            df.style.format({
+                                "x_0":"{:.6f}","x_1":"{:.6f}","x_2":"{:.6f}",
+                                "f(x_0)":"{:.6f}","f(x_1)":"{:.6f}","f(x_2)":"{:.6f}",
+                                "Área_panel":"{:.9f}","Acumulada":"{:.9f}"
+                            }), use_container_width=True, hide_index=True
+                        )
+
+                        # Fórmulas + error (manteniendo tu bloque existente)
+                        if expr_f.strip():
+                            xi_err = eval_scalar(xi_err_txt)
+                            E, f4_expr, f4_xi = trunc_error_simp13_comp(expr_f, a, b, n_int, xi_err)
+                            st.caption(r"**Simpson 1/3 (compuesta, n par):**  "
+                                    r"$S_{1/3}^{(n)}=\frac{h}{3}\!\left(f(x_0)+f(x_n)+4\!\!\sum_{\substack{1\le i\le n-1\\ i\ \text{impar}}}\! f(x_i)"
+                                    r"+2\!\!\sum_{\substack{2\le i\le n-2\\ i\ \text{par}}}\! f(x_i)\right)$,  $h=\frac{b-a}{n}$.")
+                            st.caption(r"**Panel:**  $A_i=\frac{h}{3}\,[\,f(x_{2i})+4f(x_{2i+1})+f(x_{2i+2})\,]$.")
+                            st.caption(r"**Extensión por continuidad (L'Hôpital):** si $f$ no es finita en un nodo $x_0$ y "
+                                    r"$\lim_{x\to x_0} f(x)$ existe, se usa ese límite. Ej.: "
+                                    r"$\lim_{x\to 0}\frac{\ln(1+x)}{x}=\lim \frac{(1/(1+x))}{1}=1$.")
+                            st.caption(r"**Error (compuesta):**  $E_{\mathrm{comp}}=I-S_{1/3}^{(n)}=-\frac{(b-a)}{180}\,h^4\,f^{(4)}(\xi)$.")
+                    st.info(f"Con n={n_int}, ξ={xi_err:.6g}:  f⁽⁴⁾(ξ)≈{f4_xi:.6g}  →  E_comp≈{E:.6g}")
+
 
 
                 elif metodo_int == "Simpson 3/8 (simple)":
@@ -886,12 +1053,65 @@ if modo == "Integración":
 
 
                 elif metodo_int == "Simpson 3/8 (compuesta)":
-                    approx = simpson_38_compuesto(f, a, b, int(n)); sample_points = np.linspace(a, b, int(n)+1)
-                    if expr_f.strip():
-                        xi_err = eval_scalar(xi_err_txt)
-                        E, f4_expr, f4_xi = trunc_error_simp38_comp(expr_f, a, b, int(n), xi_err)
-                        st.caption(r"Error de truncamiento (Simpson 3/8 compuesta):  $E_{comp}= -\frac{(b-a)h^4}{80}\,f^{(4)}(\xi)$,  $h=\frac{b-a}{n}$  (n múltiplo de 3)")
-                        st.info(f"Con n={int(n)}, ξ={xi_err:.6g}:  f⁽⁴⁾(ξ)≈{f4_xi:.6g}  →  E_comp≈{E:.6g}")
+                    n_int = int(n)
+                    if n_int % 3 != 0:
+                        st.error("Simpson 3/8 compuesta requiere n múltiplo de 3.")
+                    else:
+                        xs = np.linspace(a, b, n_int + 1)
+
+                        # f(x_i) con límite si hace falta
+                        fxs, replaced = eval_with_limits_on_nodes(expr_f, f, xs, a, b)
+
+                        h = (b - a) / n_int
+
+                        # fórmula compuesta 3/8:
+                        # pesos 1,3,3,2,3,3,2,...,3,3,1 (2 en índices múltiples de 3, excepto extremos)
+                        weights = np.ones(n_int + 1)
+                        for i in range(1, n_int):
+                            weights[i] = 2 if (i % 3 == 0) else 3
+                        approx = (3*h/8.0) * np.sum(weights * fxs)
+
+                        # áreas por "panel" (usa 4 puntos) y acumulada
+                        panels, areas, areas_cum = [], [], []
+                        acc = 0.0
+                        for j in range(0, n_int, 3):
+                            Aj = (3*h/8.0) * (fxs[j] + 3*fxs[j+1] + 3*fxs[j+2] + fxs[j+3])
+                            acc += Aj
+                            areas.append(Aj); areas_cum.append(acc)
+                            panels.append({
+                                "panel": j//3 + 1,
+                                "x_0": xs[j],     "f(x_0)": fxs[j],
+                                "x_1": xs[j+1],   "f(x_1)": fxs[j+1],
+                                "x_2": xs[j+2],   "f(x_2)": fxs[j+2],
+                                "x_3": xs[j+3],   "f(x_3)": fxs[j+3],
+                                "Área_panel": Aj, "Acumulada": acc,
+                                "L'Hôpital": "sí" if (replaced[j] or replaced[j+1] or replaced[j+2] or replaced[j+3]) else "no"
+                            })
+                        df = pd.DataFrame(panels)
+
+                        st.success(f"Resultado aproximado de la integral: {approx:.12f}")
+                        st.dataframe(
+                            df.style.format({
+                                "x_0":"{:.6f}","x_1":"{:.6f}","x_2":"{:.6f}","x_3":"{:.6f}",
+                                "f(x_0)":"{:.6f}","f(x_1)":"{:.6f}","f(x_2)":"{:.6f}","f(x_3)":"{:.6f}",
+                                "Área_panel":"{:.9f}","Acumulada":"{:.9f}"
+                            }), use_container_width=True, hide_index=True
+                        )
+
+                        # Fórmulas + error (manteniendo tu bloque existente)
+                        if expr_f.strip():
+                            xi_err = eval_scalar(xi_err_txt)
+                            E, f4_expr, f4_xi = trunc_error_simp38_comp(expr_f, a, b, n_int, xi_err)
+                            st.caption(r"**Simpson 3/8 (compuesta, n múltiplo de 3):**  "
+                                    r"$S_{3/8}^{(n)}=\frac{3h}{8}\!\left(f(x_0)+f(x_n)"
+                                    r"+3\!\!\sum_{\substack{1\le i\le n-1\\ i\not\equiv 0\ (\mathrm{mod}\ 3)}}\! f(x_i)"
+                                    r"+2\!\!\sum_{\substack{3\le i\le n-3\\ i\equiv 0\ (\mathrm{mod}\ 3)}}\! f(x_i)\right)$,  $h=\frac{b-a}{n}$.")
+                            st.caption(r"**Panel:**  $A_j=\frac{3h}{8}\,[\,f(x_{3j})+3f(x_{3j+1})+3f(x_{3j+2})+f(x_{3j+3})\,]$.")
+                            st.caption(r"**Extensión por continuidad (L'Hôpital):** si un nodo da $0/0$ o $\pm\infty$ pero "
+                                    r"el límite existe, se usa ese valor (ej.: $\lim_{x\to 0}\frac{\ln(1+x)}{x}=1$).")
+                            st.caption(r"**Error (compuesta):**  $E_{\mathrm{comp}}=I-S_{3/8}^{(n)}=-\frac{(b-a)}{80}\,h^4\,f^{(4)}(\xi)$.")
+                            st.info(f"Con n={n_int}, ξ={xi_err:.6g}:  f⁽⁴⁾(ξ)≈{f4_xi:.6g}  →  E_comp≈{E:.6g}")
+
 
 
                 elif metodo_int == "Rectángulo medio (compuesta)":
@@ -923,9 +1143,9 @@ if modo == "Integración":
                     st.success(f"MC promedio: **{res['xbar']:.10f}**  |  σ̂ ≈ {res['std']:.6f}  |  IC{ci_level:.3f}% ≈ [{ic_low:.10f}, {ic_high:.10f}]")
                     st.markdown(
                         rf"""
-**Estadísticos del estimador** — $\bar{{x}}$={res['xbar']:.10f} • Var={res['variance']:.10f} • σ={res['std']:.10f} • Error est.={res['stderr']:.10f}  
-**Sobre $f(x)$ (referencia)** — $\overline{{f}}$={res['fx_mean']:.6f} • Var(f)={res['fx_var']:.6f} • σ(f)={res['fx_std']:.6f}
-"""
+                            **Estadísticos del estimador** — $\bar{{x}}$={res['xbar']:.10f} • Var={res['variance']:.10f} • σ={res['std']:.10f} • Error est.={res['stderr']:.10f}  
+                            **Sobre $f(x)$ (referencia)** — $\overline{{f}}$={res['fx_mean']:.6f} • Var(f)={res['fx_var']:.6f} • σ(f)={res['fx_std']:.6f}
+                            """
                     )
                     if show_conv:
                         try_ref = gauss_legendre(f, a, b, puntos=8)
