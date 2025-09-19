@@ -253,35 +253,100 @@ def heun_step(f, x, y, h):
     k2 = f(x + h, y + h * k1)
     return y + (h/2.0) * (k1 + k2)
 
-def rk4_step(f, x, y, h):
+def rk4_step_only(f, x, y, h):
     k1 = f(x, y)
-    k2 = f(x + h/2.0, y + h * k1/2.0)
-    k3 = f(x + h/2.0, y + h * k2/2.0)
-    k4 = f(x + h,     y + h * k3)
-    return y + (h/6.0)*(k1 + 2*k2 + 2*k3 + k4)
+    k2 = f(x + h/2, y + h*k1/2)
+    k3 = f(x + h/2, y + h*k2/2)
+    k4 = f(x + h,   y + h*k3)
+    return y + (h/6)*(k1 + 2*k2 + 2*k3 + k4)  # ⬅️ SOLO y_next (float)
+
+def rk4_step_details(f, x, y, h):
+    k1 = float(f(x, y))
+    k2 = float(f(x + h/2, y + h*k1/2))
+    k3 = float(f(x + h/2, y + h*k2/2))
+    k4 = float(f(x + h,   y + h*k3))
+    y_next = y + (h/6)*(k1 + 2*k2 + 2*k3 + k4)
+    return k1, k2, k3, k4, y_next  # ⬅️ para tu tablita de las dos primeras iteraciones
+
+# --- RK4 con tabla de k's (guarda todas o solo las primeras N filas) ---
+def rk4_fixed_details(f, x0, y0, xf, h, save_all=False, first_rows=2):
+    n  = int(np.round((xf - x0)/h))
+    xs = x0 + h*np.arange(n+1, dtype=float)
+    xs[-1] = float(xf)
+    ys = np.empty(n+1, dtype=float)
+    ys[0] = float(y0)
+
+    rows = []
+    for i in range(n):
+        x, y = xs[i], ys[i]
+        k1 = float(f(x, y))
+        k2 = float(f(x + h/2.0, y + h*k1/2.0))
+        k3 = float(f(x + h/2.0, y + h*k2/2.0))
+        k4 = float(f(x + h,     y + h*k3))
+        y_next = y + (h/6.0)*(k1 + 2*k2 + 2*k3 + k4)
+        ys[i+1] = y_next
+
+        if save_all or i < first_rows:
+            rows.append({
+                "iter": i+1, "x_n": x, "y_n": y,
+                "k1": k1, "k2": k2, "k3": k3, "k4": k4,
+                "y_{n+1}": y_next
+            })
+
+    return xs, ys, rows
+
 
 _STEPS = {
     "euler": euler_step,
     "heun": heun_step,
-    "rk4": rk4_step,
+    "rk4": rk4_step_only,
 }
 
-def solve_ivp_fixed(f, x0, y0, xf, h, method="rk4", return_all=True):
-    step = _STEPS[method.lower()]
-    y = np.array(y0, dtype=float)
-    xs, ys = [float(x0)], [y.copy()]
-    x = float(x0)
-    while x < xf:
-        h_use = min(h, xf - x)
-        y = step(f, x, y, h_use)
-        x = x + h_use
-        if return_all:
-            xs.append(x)
-            ys.append(y.copy())
-    if return_all:
-        return np.array(xs), np.array(ys)
-    else:
-        return x, y
+def analytic_solution_if_ygx(expr_f, x0, y0):
+        import sympy as sp
+        x, y = sp.symbols('x y')
+        loc = {'sin': sp.sin, 'cos': sp.cos, 'exp': sp.exp, 'ln': sp.log, 'sqrt': sp.sqrt, 'pi': sp.pi}
+        try:
+            f_sym = sp.sympify(expr_f, locals=loc)
+            g = sp.simplify(f_sym / y)
+            if g.free_symbols <= {x}:  # depende solo de x
+                G = sp.integrate(g, x)
+                G = sp.lambdify(x, G, 'numpy')
+                def y_exact(xx):
+                    return float(y0) * np.exp(G(xx) - G(x0))
+                return y_exact
+        except Exception:
+            pass
+        return None
+def solve_ivp_fixed(f, x0, y0, xf, h, method="euler"):
+    import numpy as np
+    n  = int(np.round((xf - x0)/h))
+    xs = x0 + h*np.arange(n+1, dtype=float)
+    xs[-1] = float(xf)
+    ys = np.empty(n+1, dtype=float)
+    ys[0] = float(y0)
+
+    for i in range(n):
+        x, y = xs[i], ys[i]
+        if method == "euler":
+            y1 = y + h*float(f(x, y))
+        elif method == "heun":
+            k1 = float(f(x, y))
+            ypred = y + h*k1
+            k2 = float(f(x + h, ypred))
+            y1 = y + (h/2.0)*(k1 + k2)
+        elif method == "rk4":
+            k1 = float(f(x, y))
+            k2 = float(f(x + h/2.0, y + h*k1/2.0))
+            k3 = float(f(x + h/2.0, y + h*k2/2.0))
+            k4 = float(f(x + h,     y + h*k3))
+            y1 = y + (h/6.0)*(k1 + 2*k2 + 2*k3 + k4)
+        else:
+            raise ValueError(f"Método no soportado: {method}")
+        ys[i+1] = y1
+
+    return xs, ys
+
 
 
 # ==============================
@@ -1191,26 +1256,58 @@ if modo == "EDO (Euler/RK4)":
     xf_txt = scalar_input_with_pi("x final", "xf_edo", "2")
     h = st.number_input("Paso h", value=0.1, step=0.1, format="%.3f", key="h_edo")
     metodo = st.selectbox("Método", ["euler", "heun", "rk4"], key="metodo_edo")
+    refine_tol = st.checkbox("Refinar con RK4 hasta max |error| < 1e-6 (parte b)")
 
     if st.button("▶️ Resolver EDO", key="btn_run_edo"):
         try:
-            f_expr = expr_f
-            f = make_function_2d(f_expr)   # depende de x e y
+            f = make_function_2d(expr_f)
             x0, y0, xf = eval_scalar(x0_txt), eval_scalar(y0_txt), eval_scalar(xf_txt)
 
-            xs, ys = solve_ivp_fixed(f, x0, y0, xf, h, method=metodo)
+            show_ks = (metodo == "rk4")  # mostramos k's solo en rk4
 
-            # Mostrar tabla
-            df = pd.DataFrame({"x": xs, "y": ys})
-            st.dataframe(df, use_container_width=True)
+            if metodo == "rk4":
+                xs, ys, k_rows = rk4_fixed_details(f, x0, y0, xf, h, save_all=False, first_rows=2)
+            else:
+                xs, ys = solve_ivp_fixed(f, x0, y0, xf, h, method=metodo)
+                k_rows = []  # no hay k's para euler/heun
 
-            # Graficar solución
+            xs = np.asarray(xs, float).reshape(-1)
+            ys = np.asarray(ys, float).reshape(-1)
+
+            # exacta (si aplica) y tabla principal
+            y_exact_fn = analytic_solution_if_ygx(expr_f, x0, y0)  # opcional
+            if y_exact_fn is not None:
+                y_exact_vals = np.array([y_exact_fn(xi) for xi in xs], float)
+                err = np.abs(ys - y_exact_vals)
+                df = pd.DataFrame({"x": xs, "y": ys, "y_exact": y_exact_vals, "|error|": err})
+            else:
+                df = pd.DataFrame({"x": xs, "y": ys})
+
+            fmt_main = {c: "{:.10f}" for c in df.columns if np.issubdtype(df[c].dtype, np.number)}
+            st.dataframe(df.style.format(fmt_main), use_container_width=True, hide_index=True)
+
+            # 🔎 Tabla de k's (primeras 2 iteraciones, como pide el enunciado)
+            if show_ks and k_rows:
+                dfk = pd.DataFrame(k_rows)
+                fmt_k = {"x_n":"{:.6f}","y_n":"{:.10f}","k1":"{:.9f}","k2":"{:.9f}",
+                        "k3":"{:.9f}","k4":"{:.9f}","y_{n+1}":"{:.10f}"}
+                st.caption("**RK4 – primeras iteraciones (k₁, k₂, k₃, k₄):**")
+                st.dataframe(dfk.style.format(fmt_k), use_container_width=True, hide_index=True)
+
+            # gráfico
             fig, ax = plt.subplots(figsize=(7, 4.2))
-            ax.plot(xs, ys, marker="o", label=f"Solución {metodo}")
-            ax.set_xlabel("x"); ax.set_ylabel("y")
-            ax.grid(True, linestyle="--", linewidth=0.5); ax.legend()
+            ax.plot(xs, ys, marker="o", label=f"Numérico ({metodo}, h={h:.4f})")
+            if y_exact_fn is not None:
+                xs_fino = np.linspace(x0, xf, 400)
+                ax.plot(xs_fino, [y_exact_fn(xx) for xx in xs_fino], label="Exacta")
+            ax.set_xlabel("x"); ax.set_ylabel("y"); ax.grid(True, linestyle="--", linewidth=0.5); ax.legend()
             st.pyplot(fig)
 
+            # fórmulas (bonito para el informe)
+            st.caption(r"**RK4:** $k_1=f(x_n,y_n),\ k_2=f(x_n+\tfrac h2,y_n+\tfrac h2k_1),\ "
+                    r"k_3=f(x_n+\tfrac h2,y_n+\tfrac h2k_2),\ k_4=f(x_n+h,y_n+hk_3)$;  "
+                    r"$y_{n+1}=y_n+\tfrac h6(k_1+2k_2+2k_3+k_4)$.")
+            st.caption(r"**Euler:** $y_{n+1}=y_n+h\,f(x_n,y_n)$;  **Heun:** $y_{n+1}=y_n+\tfrac h2(k_1+k_2)$.")
         except Exception as e:
             st.error(f"Error: {e}")
 
